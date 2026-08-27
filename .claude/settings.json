@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(secrets/**)",
+      "Read(~/.ssh/**)",
+      "Write(.env)",
+      "Write(.env.*)",
+      "Write(docs/tz/**)",
+      "Edit(docs/tz/**)",
+      "Write(database/**)",
+      "Edit(database/**)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "description": "Lint frontend TS/TSX with the flat ESLint config, syntax-check backend Python",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_FILE_PATH\"; root=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; case \"$f\" in *frontend/*.ts|*frontend/*.tsx) if [ -d \"$root/frontend/node_modules\" ]; then (cd \"$root/frontend\" && npx --no-install eslint --fix --config eslint.config.js \"$f\") 2>&1 || true; else echo '[hook] frontend/node_modules is missing - run: cd frontend && npm ci'; fi ;; *backend/*.py) python3 -m py_compile \"$f\" 2>&1 || true ;; esac"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "description": "Scan the working tree for hardcoded secrets and staged .env files",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "root=\"${CLAUDE_PROJECT_DIR:-$PWD}\"; cd \"$root\" || exit 0; git diff --cached --name-only 2>/dev/null | grep -E '(^|/)\\.env($|\\.)' | grep -v '\\.env\\.example' | sed 's/^/[hook] STAGED ENV FILE: /'; grep -rEn 'API_KEY|SECRET_KEY|PASSWORD|PRIVATE_KEY|Bearer [A-Za-z0-9._-]{12,}|dangerouslySetInnerHTML' --include='*.ts' --include='*.tsx' --include='*.py' backend frontend 2>/dev/null | grep -v node_modules | grep -v '\\.env\\.example' | grep -vE '(os\\.environ|settings\\.|config\\.|process\\.env|import\\.meta\\.env)' | head -20 | sed 's/^/[hook] REVIEW: /'; exit 0"
+          }
+        ]
+      }
+    ]
+  }
+}
