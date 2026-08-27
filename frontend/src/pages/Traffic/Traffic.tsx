@@ -28,6 +28,46 @@ import getValueByPath from "../../utils/getValueByPath.ts";
 import {round, safeAvg, safePercentage} from "../../utils/math.ts";
 import {toggleValue} from "../../utils/toggleValue.ts";
 import usePersistToLocalStorage from "../../utils/hooks/usePersistToLocalStorage.tsx";
+import {computeRowMetrics, computeSummaryMetrics, formatMinus} from "../../utils/trafficMetrics.ts";
+import PriceIndicator from "../../components/PriceIndicator/PriceIndicator.tsx";
+
+const VISIBLE_COLUMNS_KEY = "trafficVisibleColumns";
+const COLUMNS_REVISION_KEY = "trafficColumnsRevision";
+const COLUMNS_REVISION = "2";
+
+// Ключи, добавленные после того, как таблица уже уехала пользователям.
+// Сохранённый в localStorage набор видимых колонок их не содержит, поэтому без
+// разового слияния новые колонки не показались бы никогда.
+const COLUMNS_ADDED_IN_REVISION_2 = ["metrics.ratio", "metrics.minus"];
+
+const negativeMinusSx = { color: "#d32f2f", fontWeight: 600 } as const;
+
+const readVisibleColumns = (): string[] => {
+  const allKeys = trafficColumns.map(col => col.key);
+
+  let saved: unknown;
+  try {
+    saved = JSON.parse(localStorage.getItem(VISIBLE_COLUMNS_KEY) || "null");
+  } catch {
+    return allKeys;
+  }
+
+  if (!Array.isArray(saved)) return allKeys;
+
+  const stored = saved.filter((key): key is string => typeof key === "string");
+
+  // Слияние выполняется ровно один раз на ревизию: если пользователь потом
+  // скроет новую колонку сам, его выбор больше не перетрётся. Сам маркер
+  // ревизии пишется эффектом после монтирования, а не здесь: функция
+  // используется как инициализатор useState, React в StrictMode вызывает
+  // такие инициализаторы дважды, и запись в localStorage прямо здесь делала
+  // бы два одинаковых вызова возвращающими разные значения.
+  if (localStorage.getItem(COLUMNS_REVISION_KEY) === COLUMNS_REVISION) {
+    return stored;
+  }
+
+  return [...stored, ...COLUMNS_ADDED_IN_REVISION_2.filter(key => !stored.includes(key))];
+};
 
 const Traffic = () => {
   const { user } = useAppSelector((state) => state.auth);
@@ -72,11 +112,12 @@ const Traffic = () => {
 
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
 
-  const [visibleColumns, setVisibleColumns] = useState<string[]>(
-    () =>
-      JSON.parse(localStorage.getItem("trafficVisibleColumns") || "null") ||
-      trafficColumns.map(col => col.key)
-  );
+  const [visibleColumns, setVisibleColumns] = useState<string[]>(readVisibleColumns);
+
+  // Фиксирует ревизию набора колонок после того, как слияние уже отработало.
+  useEffect(() => {
+    localStorage.setItem(COLUMNS_REVISION_KEY, COLUMNS_REVISION);
+  }, []);
   const [visibleCount, setVisibleCount] = useState(35);
 
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
@@ -139,8 +180,24 @@ const Traffic = () => {
     [trafficColumns, visibleColumns]
   );
 
+  // Метрики материализуются на объекте строки ДО сортировки: sortedData
+  // достаёт значение через getValueByPath по строковому пути, поэтому расчёт
+  // внутри ячейки сделал бы новые колонки несортируемыми.
+  const derivedData = useMemo(
+    () =>
+      data.map(row => ({
+        ...row,
+        metrics: computeRowMetrics({
+          spend: row.first.spend,
+          approves: row.first.approves_count,
+          usdMedian: row.first.usd_median,
+        }),
+      })),
+    [data]
+  );
+
   const sortedData = useMemo(() => {
-    return [...data].sort((a, b) => {
+    return [...derivedData].sort((a, b) => {
       const valA = getValueByPath(a, sortBy);
       const valB = getValueByPath(b, sortBy);
 
@@ -149,7 +206,7 @@ const Traffic = () => {
       }
       return sortOrder === "asc" ? Number(valA) - Number(valB) : Number(valB) - Number(valA);
     });
-  }, [data, sortBy, sortOrder]);
+  }, [derivedData, sortBy, sortOrder]);
 
   const displayedData = useMemo(() => {
     const query = searchQuery.toLowerCase();
@@ -183,6 +240,7 @@ const Traffic = () => {
         acc.campaigns += row.campaigns;
         acc.usd_median += row.first.usd_median;
         acc.link_clicks += row.first.link_clicks;
+        acc.minus += row.metrics.minus;
         if (row.first.cr_percentage > 0 && row.first.cr_percentage <= 20) {
           acc.cr_percentage += row.first.cr_percentage
           acc.cr_percentage_count += 1
@@ -194,13 +252,18 @@ const Traffic = () => {
       },
       {
         all_count: 0, clean_count: 0, approves_count: 0, trash_count: 0, approves_sum: 0, unprocessed_count: 0, preorder_count: 0,
-        completed_count: 0, link_clicks: 0, spend: 0, conversion: 0, campaigns: 0, usd_median: 0,
+        completed_count: 0, link_clicks: 0, spend: 0, conversion: 0, campaigns: 0, usd_median: 0, minus: 0,
         cr_percentage: 0, cr_percentage_count: 0
       }
     );
 
     const approves_percentage = safePercentage(result.approves_count, result.all_count);
     const approves_median = safeAvg(result.approves_sum, result.approves_count);
+    // Средний чек в итоге — не сумма построчных, а пересчёт от агрегированного
+    // approves_median. «Цена max» обязана считаться от него же, иначе разойдётся
+    // с колонкой «Сред. чек $».
+    const usd_median = round(approves_median * 1000 * exchangeRate);
+    const spend = round(result.spend);
 
     return {
       ...result,
@@ -211,9 +274,16 @@ const Traffic = () => {
       preorder_percentage: safePercentage(result.preorder_count, result.all_count),
       completed_percentage: safePercentage(result.completed_count, result.approves_count),
       cr_percentage: safeAvg(result.cr_percentage, result.cr_percentage_count),
-      usd_median: round(approves_median * 1000 * exchangeRate),
-      spend: round(result.spend),
+      usd_median,
+      spend,
       lead_price: result.conversion > 0 ? round(result.spend / result.conversion) : 0,
+      // Удельные fact/max — от агрегатов, минус — суммой построчных (D-2).
+      metrics: computeSummaryMetrics({
+        spend,
+        approves: result.approves_count,
+        usdMedian: usd_median,
+        minusTotal: result.minus,
+      }),
     };
   }, [displayedData]);
 
@@ -478,6 +548,14 @@ const Traffic = () => {
                   {visibleColumns.includes("first.lead_price") && <TableCell>{summary.lead_price}$</TableCell>}
                   {visibleColumns.includes("campaigns") && <TableCell>{summary.campaigns}</TableCell>}
                   {visibleColumns.includes("first.usd_median") && <TableCell align="right">{summary.usd_median}$</TableCell>}
+                  {visibleColumns.includes("metrics.ratio") && (
+                    <TableCell align="center"><PriceIndicator metrics={summary.metrics} /></TableCell>
+                  )}
+                  {visibleColumns.includes("metrics.minus") && (
+                    <TableCell align="right" sx={summary.metrics.minus < 0 ? negativeMinusSx : undefined}>
+                      {formatMinus(summary.metrics.minus)}
+                    </TableCell>
+                  )}
                 </TableRow>
               </TableFooter>
             </Table>

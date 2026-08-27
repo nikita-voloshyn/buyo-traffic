@@ -2,6 +2,12 @@ import { memo, useCallback } from "react";
 import {TableRow, TableCell, Tooltip, Checkbox, Stack} from "@mui/material";
 import TagsCell from "../../../components/TagsCell/TagsCell.tsx";
 import {renderCRThreeFixed, renderThree, renderThreeFixed} from "../../../utils/math.ts";
+import {formatMinus} from "../../../utils/trafficMetrics.ts";
+import PriceIndicator from "../../../components/PriceIndicator/PriceIndicator.tsx";
+
+// Объект стиля вынесен за тело компонента: строка обёрнута в memo, а новый
+// объект на каждый рендер обесценил бы мемоизацию.
+const negativeMinusSx = { color: "#d32f2f", fontWeight: 600 } as const;
 
 const TrafficRow = ({
   id,
@@ -111,6 +117,17 @@ const TrafficRow = ({
       {visibleColumns.includes("first.lead_price") && <TableCell className={bg("blue")}>{renderThreeFixed(row.first.lead_price, row.second.lead_price, row.third?.lead_price, "$")}</TableCell>}
       {visibleColumns.includes("campaigns") && <TableCell className={bg("blue")}>{row.campaigns}</TableCell>}
       {visibleColumns.includes("first.usd_median") && <TableCell align="right" className={bg("purple")}>{row.first.usd_median.toFixed(2)}$</TableCell>}
+
+      {visibleColumns.includes("metrics.ratio") && (
+        <TableCell align="center" className={bg("purple")}>
+          <PriceIndicator metrics={row.metrics} />
+        </TableCell>
+      )}
+      {visibleColumns.includes("metrics.minus") && (
+        <TableCell align="right" className={bg("purple")} sx={row.metrics.minus < 0 ? negativeMinusSx : undefined}>
+          {formatMinus(row.metrics.minus)}
+        </TableCell>
+      )}
     </TableRow>
   );
 };
