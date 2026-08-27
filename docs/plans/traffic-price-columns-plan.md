@@ -1,6 +1,6 @@
 # Plan: Колонки «Цена fact-max» и «Минус» в таблице Трафик
 
-**Status:** Draft
+**Status:** Approved
 **Date:** 2026-08-27
 **Author:** nikita-voloshyn + frontend-traffic
 **Approach:** Iterative + Timeboxing
